@@ -66,3 +66,23 @@ button{min-height:44px}
   .dock .msg{min-height:1.4em}
   .swatch{width:38px;height:38px;min-height:38px}
 }
+
+/* play screen: fixed-height app, the board takes whatever space the scoreboard and dock leave */
+html.playing,html.playing body{height:100%;overflow:hidden}
+html.playing body{display:flex;flex-direction:column}
+html.playing header{flex:none}
+html.playing main{flex:1;min-height:0;width:100%;padding-bottom:10px}
+html.playing .grow{flex:1;min-height:0;display:flex;flex-direction:column}
+html.playing .boardcol{flex:1;min-height:0;display:flex;flex-direction:column}
+html.playing .boardwrap{flex:1;min-height:0;height:auto}
+html.playing .dock{position:static;flex:none}
+html.playing .confirm{position:static;flex:none}
+html.playing .card{flex:none}
+html.playing .card.grow{flex:1}
+.panel{flex:1;min-height:0;overflow:auto;display:grid;gap:12px;align-content:start}
+.panel .log{max-height:none}
+.baginfo{margin:6px 0 0}
+.outbox{display:flex;gap:8px;align-items:center;font-size:.9rem}
+.outbox input{width:22px;height:22px}
+.boardbar .menubtn{margin-left:auto}
+@media (max-width:520px){.boardbar small{display:none}}

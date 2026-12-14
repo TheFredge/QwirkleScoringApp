@@ -10,7 +10,9 @@
   let pending = [];      // tiles placed this turn, not yet committed
   let selected = null;   // {c,s} chosen from the dock
   let selC = 0, selS = null; // dock picker state
-  let ui = null;         // in-page confirmation: {kind:'exchange'|'end'|'abandon', n}
+  let ui = null;         // in-page confirmation: {kind:'exchange'|'end'|'abandon', n, who}
+  let goOut = false;     // player says this play uses their last tile (for when the app's hand count has drifted)
+  let menuOpen = false;  // actions + log panel replaces the board
   const app = document.getElementById('app');
 
   function load() { try { return JSON.parse(localStorage.getItem(STORE)); } catch (e) { return null; } }
@@ -86,16 +88,18 @@
     const n = pending.length;
     const draw = Math.min(n, state.bag);
     state.bag -= draw; p.hand += draw - n;
+    if (goOut) p.hand = 0;
     let note = p.name + ' played ' + n + ' tile' + (n > 1 ? 's' : '') + ': +' + res.score +
       (res.qwirkles ? ' (' + (res.qwirkles > 1 ? res.qwirkles + ' ' : '') + 'QWIRKLE!)' : '');
     state.passes = 0;
+    goOut = false;
     if (p.hand === 0) {
       p.score += Q.GO_OUT_BONUS;
       note += ' — went out first, +' + Q.GO_OUT_BONUS + ' bonus';
       state.phase = 'over';
     } else nextPlayer();
     state.log.push(note);
-    pending = []; save(); render();
+    pending = []; menuOpen = false; save(); render();
   }
 
   function exchange(v) {
@@ -112,15 +116,23 @@
     state.passes++; nextPlayer(); pending = []; save(); render();
   }
 
-  function endStalemate() {
-    snapshot(); state.log.push('Game ended — no more legal plays.'); state.phase = 'over'; ui = null; save(); render();
+  // End the game. `who` is the index of the player who went out (+6 bonus), or null when nobody can play.
+  function endGame(who) {
+    snapshot();
+    if (who == null) state.log.push('Game ended — no more legal plays.');
+    else {
+      const p = state.players[who];
+      p.score += Q.GO_OUT_BONUS; p.hand = 0;
+      state.log.push(p.name + ' went out: +' + Q.GO_OUT_BONUS + ' bonus. Game over.');
+    }
+    state.phase = 'over'; ui = null; pending = []; menuOpen = false; save(); render();
   }
 
   function undoTurn() {
     if (!state.undo.length) return;
     const prev = JSON.parse(state.undo.pop());
     state = Object.assign(prev, { undo: state.undo });
-    pending = []; save(); render();
+    pending = []; goOut = false; save(); render();
   }
 
   // ---------- views ----------
@@ -160,7 +172,7 @@
   let view = null;       // {x0, y0, left, top} of the last rendered board, to keep the view steady as it grows
   const MARGIN = 3;      // empty rows/columns kept around the tiles so the grid grows ahead of play
 
-  function renderBoard() {
+  function renderBoard(extra) {
     const all = state.board.concat(pending);
     const xs = all.map(t => t.x), ys = all.map(t => t.y);
     const x0 = Math.min(-4, ...xs) - MARGIN, x1 = Math.max(4, ...xs) + MARGIN;
@@ -184,7 +196,7 @@
     const bar = el('div', { class: 'row boardbar' },
       el('button', { onclick: zoom(-8), 'aria-label': 'Zoom out' }, '−'),
       el('button', { onclick: zoom(8), 'aria-label': 'Zoom in' }, '+'),
-      el('small', {}, (x1 - x0 + 1) + ' × ' + (y1 - y0 + 1) + ' grid, grows as you play'));
+      el('small', {}, (x1 - x0 + 1) + ' × ' + (y1 - y0 + 1) + ' grid'), extra);
     // keep the viewport steady: restore scroll, shifted if the grid grew up/left; centre on first draw
     requestAnimationFrame(() => {
       if (view) {
@@ -198,7 +210,7 @@
     });
     wrap.addEventListener('scroll', () => { view = { x0, y0, left: wrap.scrollLeft, top: wrap.scrollTop }; });
     // render() reads prior scroll from `view`, which the scroll listener keeps current
-    return el('div', {}, bar, wrap);
+    return el('div', { class: 'boardcol' }, bar, wrap);
   }
 
   function renderPlay() {
@@ -240,28 +252,38 @@
       (pending.length === p.hand && state.bag === 0 ? ' (+' + Q.GO_OUT_BONUS + ' for going out)' : ''));
 
     const canPlay = res && res.ok && !tooMany;
+    const autoOut = pending.length === p.hand && state.bag === 0;
     const actions = over
-      ? el('div', { class: 'row' }, el('button', { onclick: undoTurn, disabled: !state.undo.length }, 'Undo last turn'), el('button', { class: 'primary', onclick: () => { state = { phase: 'setup' }; save(); render(); } }, 'New game'))
+      ? el('div', { class: 'row actions' }, el('button', { onclick: undoTurn, disabled: !state.undo.length }, 'Undo last turn'), el('button', { class: 'primary', onclick: () => { state = { phase: 'setup' }; save(); render(); } }, 'New game'))
       : el('div', { class: 'row actions' },
-        el('button', { disabled: Math.min(p.hand, state.bag) < 1, onclick: () => { ui = { kind: 'exchange', n: 1 }; render(); } }, 'Exchange tiles'),
+        el('button', { disabled: Math.min(p.hand, state.bag) < 1, onclick: () => { ui = { kind: 'exchange', n: 1 }; menuOpen = false; render(); } }, 'Exchange tiles'),
         el('button', { onclick: pass }, 'Pass'),
         el('button', { disabled: !state.undo.length, onclick: undoTurn }, 'Undo last turn'),
-        el('button', { class: 'ghost', disabled: state.bag > 0, onclick: () => { ui = { kind: 'end' }; render(); } }, 'End game'));
+        el('button', { onclick: () => { ui = { kind: 'end', who: 'none' }; menuOpen = false; render(); } }, 'End game…'));
+
+    // Shown with a valid play so a player can declare their last tile even if the app's hand count is off.
+    const outBox = canPlay && !autoOut && state.bag <= Q.HAND
+      ? el('label', { class: 'outbox' }, el('input', { type: 'checkbox', id: 'goOut', checked: goOut, onchange: e => { goOut = e.target.checked; render(); } }),
+        ' This was my last tile: go out, +' + Q.GO_OUT_BONUS + ' and end the game') : null;
 
     const dock = over ? null : el('section', { class: 'dock' },
-      msg, colors, shapes,
+      msg, outBox, colors, shapes,
       el('div', { class: 'row dockbtns' },
-        el('button', { class: 'primary', disabled: !canPlay, onclick: commitPlay }, 'Score turn'),
-        el('button', { disabled: !pending.length, onclick: () => { pending = []; render(); } }, 'Clear')));
+        el('button', { class: 'primary', disabled: !canPlay, onclick: commitPlay }, goOut || autoOut ? 'Score & go out' : 'Score turn'),
+        el('button', { disabled: !pending.length, onclick: () => { pending = []; goOut = false; render(); } }, 'Clear')));
+
+    const logCard = el('div', {}, el('h2', {}, 'Log'),
+      el('ol', { class: 'log' }, state.log.slice().reverse().map(l => el('li', {}, l))));
+    const toggle = el('button', { class: 'menubtn', onclick: () => { menuOpen = !menuOpen; render(); } }, menuOpen ? 'Back to board' : 'Actions & log');
+    const boardCard = menuOpen
+      ? el('section', { class: 'card grow' }, el('div', { class: 'row boardbar' }, toggle), el('div', { class: 'panel' }, actions, logCard))
+      : el('section', { class: 'card grow' }, renderBoard(toggle), over ? msg : null, over ? actions : null);
 
     app.replaceChildren(
       el('section', { class: 'card' }, players,
-        el('p', {}, el('small', {}, 'Bag: ' + state.bag + ' tiles · Turn ' + state.turn + (over ? '' : ' · ' + p.name + ' to play')))),
-      el('section', { class: 'card' }, renderBoard(), over ? msg : null),
-      dock,
-      el('section', { class: 'card' }, actions),
-      el('section', { class: 'card' }, el('h2', {}, 'Log'),
-        el('ol', { class: 'log' }, state.log.slice().reverse().map(l => el('li', {}, l)))));
+        el('p', { class: 'baginfo' }, el('small', {}, 'Bag: ' + state.bag + ' tiles · Turn ' + state.turn + (over ? '' : ' · ' + p.name + ' to play')))),
+      boardCard,
+      dock);
   }
 
   function confirmBar() {
@@ -276,12 +298,20 @@
       return el('section', { class: 'card confirm' }, el('span', {}, p.name + ' exchanges '), sel, el('span', {}, ' tile(s) (scores 0).'),
         el('button', { class: 'primary', onclick: () => exchange(ui.n) }, 'Exchange'), cancel);
     }
-    const text = ui.kind === 'end' ? 'End the game with no going-out bonus? Use this only when nobody can play.' : 'Abandon this game and start a new one?';
-    const go = ui.kind === 'end' ? endStalemate : () => { state = { phase: 'setup' }; pending = []; ui = null; save(); render(); };
-    return el('section', { class: 'card confirm' }, el('span', {}, text), el('button', { class: 'primary', onclick: go }, 'Yes'), cancel);
+    if (ui.kind === 'end') {
+      const sel = el('select', { id: 'endWho', 'aria-label': 'Who went out' },
+        el('option', { value: 'none', selected: ui.who === 'none' }, 'Nobody (no plays left)'),
+        state.players.map((pl, i) => el('option', { value: i, selected: String(ui.who) === String(i) }, pl.name + ' went out (+' + Q.GO_OUT_BONUS + ')')));
+      sel.addEventListener('change', () => { ui.who = sel.value; });
+      return el('section', { class: 'card confirm' }, el('span', {}, 'End the game:'), sel,
+        el('button', { class: 'primary', onclick: () => endGame(ui.who === 'none' ? null : +ui.who) }, 'End game'), cancel);
+    }
+    const go = () => { state = { phase: 'setup' }; pending = []; ui = null; menuOpen = false; save(); render(); };
+    return el('section', { class: 'card confirm' }, el('span', {}, 'Abandon this game and start a new one?'), el('button', { class: 'primary', onclick: go }, 'Yes'), cancel);
   }
 
   function render() {
+    document.documentElement.classList.toggle('playing', state.phase !== 'setup');
     state.phase === 'setup' ? renderSetup() : renderPlay();
     const bar = confirmBar();
     if (bar) app.prepend(bar);
